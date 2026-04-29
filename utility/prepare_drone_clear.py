@@ -1,24 +1,5 @@
-"""
-prepare_drone_clear.py
-
-Converts Anti-UAV-RGBT dataset to YOLO detection format.
-
-Source annotation format: [cx, cy, w, h] in pixels
-YOLO label format:        class_id  cx/W  cy/H  w/W  h/H  (normalized 0-1)
-
-Output structure:
-  yolo_dataset/
-    data.yaml
-    images/
-      train/  val/  test/
-    labels/
-      train/  val/  test/
-
-Class mapping:
-  0 = drone
-"""
-
 import json
+import random
 from pathlib import Path
 
 import cv2
@@ -27,34 +8,23 @@ from tqdm import tqdm
 # ──────────────────────────────────────────────
 # CONFIG
 # ──────────────────────────────────────────────
-SRC_ROOT = Path("/Users/evgen/PycharmProjects/DroneDetected/data/Anti-UAV-RGBT")
-DST_ROOT = Path("/Users/evgen/PycharmProjects/DroneDetected/data/yolo_dataset")
+SRC_ROOT = Path("/home/evgen/Desktop/Programming/drone-detect/data/Anti-UAV-RGBT")
+DST_ROOT = Path("/home/evgen/Desktop/Programming/drone-detect/data/yolo_dataset")
 
-# Which video modality to extract: "visible", "infrared", or ["visible", "infrared"]
-# Use "visible" for standard RGB YOLO fine-tuning.
-# Use ["visible", "infrared"] to get both streams as separate images.
 MODALITIES = ["visible"]
-
-# Sample every Nth frame. Consecutive frames in tracking video are near-identical.
-# stride=5 → ~200 frames per 1000-frame sequence (25 fps → every 0.2 sec)
 FRAME_STRIDE = 5
-
-# Include frames where exist=0 (drone not visible) as hard negatives (empty label).
 INCLUDE_HARD_NEGATIVES = True
-
-# Minimum bbox size in pixels to include (filters out annotation noise)
 MIN_BOX_PX = 4
 
-# Train/val/test come from Anti-UAV-RGBT directory splits — do NOT shuffle
-# sequences across splits to avoid temporal data leakage.
-SPLITS = ["train", "val", "test"]
+# 🔥 NEW: validation split ratio (from TRAIN sequences)
+VAL_RATIO = 0.1
+RANDOM_SEED = 42
 
 CLASS_NAMES = ["drone"]
 # ──────────────────────────────────────────────
 
 
-def get_video_dimensions(video_path: Path) -> tuple[int, int]:
-    """Returns (width, height) of the first frame."""
+def get_video_dimensions(video_path: Path):
     cap = cv2.VideoCapture(str(video_path))
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -62,24 +32,19 @@ def get_video_dimensions(video_path: Path) -> tuple[int, int]:
     return w, h
 
 
-def to_yolo_label(cx_px, cy_px, w_px, h_px, img_w, img_h) -> str | None:
-    """
-    Converts pixel-space [cx, cy, w, h] to normalized YOLO format.
-    Returns None if the box is invalid.
-    """
+def to_yolo_label(cx_px, cy_px, w_px, h_px, img_w, img_h):
     if w_px < MIN_BOX_PX or h_px < MIN_BOX_PX:
         return None
 
     cx = cx_px / img_w
     cy = cy_px / img_h
-    w  = w_px  / img_w
-    h  = h_px  / img_h
+    w = w_px / img_w
+    h = h_px / img_h
 
-    # Clamp to [0, 1] in case of annotation overflow
     cx = max(0.0, min(1.0, cx))
     cy = max(0.0, min(1.0, cy))
-    w  = max(0.0, min(1.0, w))
-    h  = max(0.0, min(1.0, h))
+    w = max(0.0, min(1.0, w))
+    h = max(0.0, min(1.0, h))
 
     if w == 0 or h == 0:
         return None
@@ -87,10 +52,9 @@ def to_yolo_label(cx_px, cy_px, w_px, h_px, img_w, img_h) -> str | None:
     return f"0 {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}"
 
 
-def process_sequence(seq_dir: Path, modality: str,
-                     img_out: Path, lbl_out: Path, stats: dict) -> None:
+def process_sequence(seq_dir, modality, img_out, lbl_out, stats):
     video_path = seq_dir / f"{modality}.mp4"
-    json_path  = seq_dir / f"{modality}.json"
+    json_path = seq_dir / f"{modality}.json"
 
     if not video_path.exists() or not json_path.exists():
         return
@@ -98,12 +62,11 @@ def process_sequence(seq_dir: Path, modality: str,
     with open(json_path) as f:
         ann = json.load(f)
 
-    exist   = ann["exist"]       # list[int], 1 = drone present
-    gt_rect = ann["gt_rect"]     # list[[cx, cy, w, h]] in pixels
+    exist = ann["exist"]
+    gt_rect = ann["gt_rect"]
 
     img_w, img_h = get_video_dimensions(video_path)
     if img_w == 0 or img_h == 0:
-        print(f"  [WARN] Could not read dimensions: {video_path}")
         return
 
     cap = cv2.VideoCapture(str(video_path))
@@ -117,7 +80,7 @@ def process_sequence(seq_dir: Path, modality: str,
 
         if frame_idx % FRAME_STRIDE == 0:
             is_present = exist[frame_idx] if frame_idx < len(exist) else 0
-            bbox       = gt_rect[frame_idx] if frame_idx < len(gt_rect) else [0, 0, 0, 0]
+            bbox = gt_rect[frame_idx] if frame_idx < len(gt_rect) else [0, 0, 0, 0]
 
             if not is_present and not INCLUDE_HARD_NEGATIVES:
                 frame_idx += 1
@@ -127,7 +90,7 @@ def process_sequence(seq_dir: Path, modality: str,
             img_file = img_out / f"{fname}.jpg"
             lbl_file = lbl_out / f"{fname}.txt"
 
-            cv2.imwrite(str(img_file), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            cv2.imwrite(str(img_file), frame)
 
             if is_present:
                 cx, cy, w, h = bbox
@@ -136,10 +99,9 @@ def process_sequence(seq_dir: Path, modality: str,
                     lbl_file.write_text(label)
                     stats["labeled"] += 1
                 else:
-                    lbl_file.write_text("")   # bad annotation → treat as negative
-                    stats["skipped_bad_bbox"] += 1
+                    lbl_file.write_text("")
             else:
-                lbl_file.write_text("")       # hard negative
+                lbl_file.write_text("")
                 stats["hard_negatives"] += 1
 
             stats["total"] += 1
@@ -149,72 +111,82 @@ def process_sequence(seq_dir: Path, modality: str,
     cap.release()
 
 
-def write_data_yaml(dst: Path, modalities: list[str]) -> None:
+def write_data_yaml(dst):
     yaml_path = dst / "data.yaml"
-    content = f"""\
+    yaml_path.write_text(f"""\
 path: {dst.resolve()}
 train: images/train
-val:   images/val
-test:  images/test
+val: images/val
+test: images/test
 
 nc: {len(CLASS_NAMES)}
 names: {CLASS_NAMES}
-
-# Source: Anti-UAV-RGBT
-# Modalities used: {modalities}
-# Frame stride: {FRAME_STRIDE}
-# Hard negatives included: {INCLUDE_HARD_NEGATIVES}
-"""
-    yaml_path.write_text(content)
+""")
     print(f"Saved: {yaml_path}")
 
 
-def main():
-    print(f"Source : {SRC_ROOT}")
-    print(f"Output : {DST_ROOT}")
-    print(f"Modalities : {MODALITIES}")
-    print(f"Frame stride: {FRAME_STRIDE}")
-    print()
+def split_sequences(train_dir):
+    sequences = sorted([d for d in train_dir.iterdir() if d.is_dir()])
+    random.seed(RANDOM_SEED)
+    random.shuffle(sequences)
 
-    for split in SPLITS:
+    val_count = int(len(sequences) * VAL_RATIO)
+    val_seqs = set(sequences[:val_count])
+    train_seqs = set(sequences[val_count:])
+
+    return train_seqs, val_seqs
+
+
+def main():
+    print("Preparing dataset with automatic val split...\n")
+
+    # Create output dirs
+    for split in ["train", "val", "test"]:
         (DST_ROOT / "images" / split).mkdir(parents=True, exist_ok=True)
         (DST_ROOT / "labels" / split).mkdir(parents=True, exist_ok=True)
 
-    total_stats = {"total": 0, "labeled": 0, "hard_negatives": 0, "skipped_bad_bbox": 0}
+    # 🔥 Split TRAIN sequences into train/val
+    train_src = SRC_ROOT / "train"
+    train_seqs, val_seqs = split_sequences(train_src)
 
-    for split in SPLITS:
-        split_dir = SRC_ROOT / split
-        if not split_dir.exists():
-            print(f"[SKIP] {split_dir} not found")
+    print(f"Train sequences: {len(train_seqs)}")
+    print(f"Val sequences  : {len(val_seqs)}")
+
+    # Process TRAIN + VAL
+    for seq_dir in tqdm(train_src.iterdir(), desc="train/val"):
+        if not seq_dir.is_dir():
             continue
 
-        sequences = sorted([d for d in split_dir.iterdir() if d.is_dir()])
-        print(f"\n── {split.upper()} ({len(sequences)} sequences) ──")
+        split = "val" if seq_dir in val_seqs else "train"
 
-        img_out = DST_ROOT / "images" / split
-        lbl_out = DST_ROOT / "labels" / split
-        split_stats = {"total": 0, "labeled": 0, "hard_negatives": 0, "skipped_bad_bbox": 0}
+        for modality in MODALITIES:
+            process_sequence(
+                seq_dir,
+                modality,
+                DST_ROOT / "images" / split,
+                DST_ROOT / "labels" / split,
+                {"total": 0, "labeled": 0, "hard_negatives": 0}
+            )
 
-        for seq_dir in tqdm(sequences, desc=split, unit="seq"):
+    # Process TEST (unchanged)
+    test_src = SRC_ROOT / "test"
+    if test_src.exists():
+        for seq_dir in tqdm(test_src.iterdir(), desc="test"):
+            if not seq_dir.is_dir():
+                continue
+
             for modality in MODALITIES:
-                process_sequence(seq_dir, modality, img_out, lbl_out, split_stats)
+                process_sequence(
+                    seq_dir,
+                    modality,
+                    DST_ROOT / "images" / "test",
+                    DST_ROOT / "labels" / "test",
+                    {"total": 0, "labeled": 0, "hard_negatives": 0}
+                )
 
-        for k in total_stats:
-            total_stats[k] += split_stats[k]
+    write_data_yaml(DST_ROOT)
 
-        print(f"  Frames saved   : {split_stats['total']:,}")
-        print(f"  With drone bbox: {split_stats['labeled']:,}")
-        print(f"  Hard negatives : {split_stats['hard_negatives']:,}")
-        if split_stats["skipped_bad_bbox"]:
-            print(f"  Skipped (bad bbox): {split_stats['skipped_bad_bbox']:,}")
-
-    write_data_yaml(DST_ROOT, MODALITIES)
-
-    print("\n══ TOTAL ══")
-    print(f"  Frames : {total_stats['total']:,}")
-    print(f"  Labeled: {total_stats['labeled']:,}")
-    print(f"  Hard negatives: {total_stats['hard_negatives']:,}")
-    print(f"\nDone → {DST_ROOT}")
+    print("\n✅ Done.")
 
 
 if __name__ == "__main__":
