@@ -1,2 +1,14 @@
 .venv
 data
+
+# IDE
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
+
+# Training outputs
+YOLO/models/
+result.mp4
